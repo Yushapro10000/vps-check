@@ -16,6 +16,12 @@ bash <(curl -sL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/v
 bash <(wget -qO- https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh)
 ```
 
+**Только проверка ТСПУ с картой России** (пункт 17). Запусти от root в интерактивном терминале и подтверди запуск DPI//Checker. В общем прогоне Enter пропускает эту проверку.
+
+```bash
+bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) tspu
+```
+
 Отдельные пункты и группы — тоже без установки, аргументы пишутся после скобки:
 
 ```bash
