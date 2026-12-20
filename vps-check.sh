@@ -14,7 +14,7 @@
 #   bash vps-check.sh -y 10                -> без вопросов (tmux, cron)
 #   bash vps-check.sh menu                 -> список пунктов и групп
 # Без скачивания — аргументы после скобки:
-#   bash <(curl -sL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
+#   bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
 # Код возврата: 0 — все пункты прошли, 1 — хотя бы один пункт с ошибкой или неверные аргументы,
 #               130 — прогон прерван по Ctrl+C (отчёты всё равно сохраняются)
 
@@ -28,6 +28,7 @@ DEFAULT_ITEMS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17"
 # Она создаётся до запуска проверок и удаляется целиком при выходе, в том числе по Ctrl+C.
 WORKDIR=""
 TEMP_RAW=""
+REPORT_TEMP=""
 SUMMARY_FILE=""
 NO_PROMPT=0
 INTERRUPTED=0
@@ -95,7 +96,14 @@ while [ $# -gt 0 ]; do
 done
 set -- "${ARGS[@]}"
 
-if [ -n "$OUTPUT_TXT" ] && [ "$OUTPUT_TXT" = "$OUTPUT_MD" ]; then
+# Сравниваем и существующие файлы, и ещё не созданные пути вроде a и ./a.
+same_report() {
+  local a b
+  [[ "$1" == "$2" || "$1" -ef "$2" ]] && return 0
+  [[ "${1##*/}" == "${2##*/}" ]] || return 1
+  a=$(dirname -- "$1") && b=$(dirname -- "$2") && [[ "$a" -ef "$b" ]]
+}
+if [ -n "$OUTPUT_TXT" ] && [ -n "$OUTPUT_MD" ] && same_report "$OUTPUT_TXT" "$OUTPUT_MD"; then
   echo "Флаги -o и -m указывают на один и тот же файл ($OUTPUT_TXT) — второй отчёт затёр бы первый. Укажи разные имена." >&2
   exit 1
 fi
@@ -142,7 +150,7 @@ fetch_run() {
   # Текст ошибки curl/wget сохраняем: голое «не удалось скачать» не объясняет, что именно сломалось
   local ok=0 err="" werr hint
   if command -v curl >/dev/null; then
-    err=$(curl -fsSL --connect-timeout 5 --max-time 30 -o "$tmp" "$url" 2>&1) && ok=1
+    err=$(curl -q -fsSL --proto '=https' --connect-timeout 5 --max-time 30 -o "$tmp" "$url" 2>&1) && ok=1
   fi
   # wget — запасной вариант на случай, когда curl нет или он не справился с HTTPS. Если curl не достучался
   # до сайта (DNS, соединение, таймаут) или сервер ответил ошибкой HTTP (404, 403 — код 22), wget получит
@@ -372,9 +380,9 @@ IP и сервисы (ip)
   bash vps-check.sh 2,4,6-9           -> отдельные пункты и диапазоны
   bash vps-check.sh 11 example.com    -> SSL-проверка домена
 Без скачивания — аргументы после скобки:
-  bash <(curl -sL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
+  bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
 Перед стартом скрипт сразу спрашивает всё нужное (домен для SSL, согласие на Ookla, fail2ban, отчёт) —
-дальше основные проверки идут без остановок. Пункт 17 задаёт вопросы во время работы.
+пункты 10 и 17 могут задать дополнительные вопросы во время работы.
 Отчёты пишутся после всех проверок (без флагов скрипт спросит сам):
   -o report.txt  -> чистый текст        -m report.md  -> Markdown с таблицей-сводкой; можно оба
 Без вопросов (tmux, cron): -y — домен для 11 тогда передавай аргументом, fail2ban не ставится
@@ -538,7 +546,7 @@ cmd_sysbench() {
   cores=$(nproc 2>/dev/null || echo 1)
 
   echo "--- 1 поток ---"
-  single=$(sysbench cpu run --threads=1 2>&1)
+  single=$(sysbench cpu run --threads=1 2>&1) || { echo "$single"; return 1; }
   echo "$single"
   s=$(echo "$single" | awk '/events per second:/ {print $4}')
   if [ -z "$s" ]; then
@@ -555,7 +563,7 @@ cmd_sysbench() {
 
   echo
   echo "--- $cores потоков (по числу vCPU) ---"
-  multi=$(sysbench cpu run --threads="$cores" 2>&1)
+  multi=$(sysbench cpu run --threads="$cores" 2>&1) || { echo "$multi"; return 1; }
   echo "$multi"
   m=$(echo "$multi" | awk '/events per second:/ {print $4}')
 
@@ -582,7 +590,7 @@ cmd_sysbench() {
 
 cmd_globalping() {
   echo -e "\n########## Globalping (доступность этого сервера из РФ) ##########\n"
-  local sudo_cmd="" MY_IP
+  local sudo_cmd="" MY_IP rc=0
   [ "$(id -u)" -ne 0 ] && command -v sudo >/dev/null && sudo_cmd="sudo"
 
   if ! command -v globalping >/dev/null; then
@@ -601,10 +609,11 @@ cmd_globalping() {
       repo_script="script.rpm.sh"
     fi
     if [ -n "$repo_script" ]; then
-      if ( set -o pipefail
-           curl -fsSL --connect-timeout 5 --max-time 30 \
-             "https://packagecloud.io/install/repositories/jsdelivr/globalping/$repo_script" 2>/dev/null \
-             | $sudo_cmd bash >/dev/null 2>&1 ); then
+      # До запуска установщика проверяем, что скачивание завершилось.
+      local installer="$WORKDIR/globalping-install.sh"
+      if curl -q -fsSL --proto '=https' --connect-timeout 5 --max-time 30 \
+             "https://packagecloud.io/install/repositories/jsdelivr/globalping/$repo_script" -o "$installer" \
+          && [ -s "$installer" ] && bash -n "$installer" && $sudo_cmd bash "$installer" >/dev/null 2>&1; then
         pkg_install_quiet globalping
       else
         echo "[!] Не удалось подключить репозиторий globalping (packagecloud.io недоступен или его скрипт завершился с ошибкой)."
@@ -634,10 +643,11 @@ cmd_globalping() {
   echo "Проверяемый IP этого сервера: ${MY_IP}"
   echo
   echo "--- ping с 5 нод в РФ ---"
-  globalping ping "$MY_IP" from Russia --limit 5
+  globalping ping "$MY_IP" from Russia --limit 5 || rc=$?
   echo
   echo "--- mtr с 3 нод в РФ (видно, на каком хопе рвётся) ---"
-  globalping mtr "$MY_IP" from Russia --limit 3
+  globalping mtr "$MY_IP" from Russia --limit 3 || rc=$?
+  return "$rc"
 }
 
 # ---------- 9. Security Audit: разбор правил firewall ----------
@@ -697,7 +707,8 @@ cmd_audit() {
   # Вложенные функции ниже (deduct, get_ssh, f2b_*) видят эти переменные — в bash область видимости динамическая.
   local SCORE=100 FW_UNVERIFIED=0 FW_ACTIVE=0 BF_OK=0 UPD_OK=0 VERDICT KSTA
   local SSHD_T="" ROOT_LOGIN PASS_AUTH KBD_AUTH USE_PAM AUTH_METHODS SSH_PORT PUBKEY_AUTH EMPTY_PASS
-  local EMPTY_PW_USERS RULES NFT_RULES F2B_SUDO="" F2B_HINT=""
+  local EMPTY_PW_USERS RULES NFT_RULES F2B_HINT=""
+  local -a F2B_SUDO=()
   local -a READ_SUDO=() SSHD_FILES=()
   deduct() {
     SCORE=$((SCORE - $1))
@@ -943,11 +954,10 @@ cmd_audit() {
   command -v cscli >/dev/null && cs_installed=1
   { systemctl is-active --quiet crowdsec 2>/dev/null || pgrep -x crowdsec >/dev/null 2>&1; } && cs_running=1
 
-  F2B_SUDO=""    # префикс для команд установки (с согласия пользователя)
   F2B_HINT=""    # префикс для подсказок пользователю
   if [ "$is_root" -eq 0 ]; then
     if command -v sudo >/dev/null; then
-      F2B_SUDO="sudo "
+      F2B_SUDO=(sudo)
       F2B_HINT="sudo "
     else
       F2B_HINT="(от root) "
@@ -1017,18 +1027,18 @@ cmd_audit() {
         pkg_install_quiet python3-systemd
       fi
       printf '[sshd]\nenabled = true\nbackend = systemd\n' \
-        | ${F2B_SUDO}tee /etc/fail2ban/jail.d/vps-check-sshd.local >/dev/null \
+        | "${F2B_SUDO[@]}" tee /etc/fail2ban/jail.d/vps-check-sshd.local >/dev/null \
         && echo "Создан /etc/fail2ban/jail.d/vps-check-sshd.local"
     fi
 
-    ${F2B_SUDO}systemctl enable fail2ban >/dev/null 2>&1
+    "${F2B_SUDO[@]}" systemctl enable fail2ban >/dev/null 2>&1
     # restart, а не start: служба могла уже упасть при установке пакета или раньше, до правки конфига
-    ${F2B_SUDO}systemctl restart fail2ban >/dev/null 2>&1
+    "${F2B_SUDO[@]}" systemctl restart fail2ban >/dev/null 2>&1
     sleep 2
     if systemctl is-active --quiet fail2ban 2>/dev/null; then
       local st
       echo "fail2ban запущен."
-      st=$(${F2B_SUDO}fail2ban-client status 2>/dev/null)
+      st=$("${F2B_SUDO[@]}" fail2ban-client status 2>/dev/null)
       echo "$st"
       if printf '%s\n' "$st" | f2b_has_ssh_jail; then
         echo "jail для SSH включён — защита работает."
@@ -1062,7 +1072,7 @@ cmd_audit() {
   # fail2ban стоит, но остановлен (часто — из-за той же проблемы с логом на Debian 12): предлагаем запустить
   f2b_offer_start() {
     local hint="${F2B_HINT}systemctl enable --now fail2ban" rc
-    if [ "$is_root" -eq 0 ] && [ -z "$F2B_SUDO" ]; then
+    if [ "$is_root" -eq 0 ] && [ "${#F2B_SUDO[@]}" -eq 0 ]; then
       echo "Запустить без root и sudo нельзя. Вручную (от root): systemctl enable --now fail2ban"
       return
     fi
@@ -1085,7 +1095,7 @@ cmd_audit() {
       # процесс crowdsec есть, а cscli на хосте нет — обычно CrowdSec работает в Docker
       cs_state="nocli"
     elif ! cs_out=$("${READ_SUDO[@]}" cscli bouncers list -o raw 2>/dev/null); then
-      # без root — нет прав (засчитываем на доверии); от root — cscli реально сломан (LAPI не отвечает?)
+      # Без root возможна нехватка прав. В обоих случаях список неизвестен.
       if [ "$is_root" -eq 1 ]; then cs_state="error"; else cs_state="unreadable"; fi
     elif [ -z "$cs_out" ]; then
       cs_state="none"
@@ -1099,10 +1109,8 @@ cmd_audit() {
 
   if [ "$f2b_running" -eq 1 ]; then
     local st
-    st=$("${READ_SUDO[@]}" fail2ban-client status 2>/dev/null)
-    if [ -z "$st" ]; then
-      echo "fail2ban запущен (список jail'ов без root не прочитать — засчитываю на доверии)."
-      BF_OK=1
+    if ! st=$("${READ_SUDO[@]}" fail2ban-client status 2>/dev/null) || [ -z "$st" ]; then
+      echo "[!] Не удалось прочитать список jail'ов fail2ban. Проверь fail2ban-client status от root."
     else
       echo "fail2ban запущен:"
       echo "$st"
@@ -1118,7 +1126,7 @@ cmd_audit() {
     echo "fail2ban установлен, но НЕ запущен."
     case "$cs_state" in
       ok)
-        echo "(SSH уже защищает CrowdSec с bouncer'ом — fail2ban можно не запускать)"
+        echo "(В CrowdSec зарегистрирован bouncer. Проверь, что он активен и защищает SSH.)"
         ;;
       unreadable|nocli)
         echo "(работает CrowdSec — если у него есть bouncer, fail2ban можно не запускать, см. ниже)"
@@ -1136,12 +1144,11 @@ cmd_audit() {
 
   case "$cs_state" in
     ok)
-      echo "CrowdSec запущен, bouncer'ов: $n_bouncers — атаки не только видны, но и блокируются."
+      echo "В CrowdSec зарегистрировано bouncer'ов: $n_bouncers. Фактическая блокировка не проверялась."
       BF_OK=1
       ;;
     unreadable)
-      echo "CrowdSec запущен (список bouncer'ов без root не прочитать — засчитываю на доверии)."
-      BF_OK=1
+      echo "[!] Не удалось прочитать список bouncer'ов. Проверь cscli bouncers list от root."
       ;;
     # Если SSH уже защищает fail2ban (работал или только что запущен), проблема CrowdSec — справочная, а не «[!]»
     none)
@@ -1154,9 +1161,8 @@ cmd_audit() {
       fi
       ;;
     nocli)
-      echo "CrowdSec запущен, но cscli на этом хосте нет (обычно это значит, что CrowdSec в Docker) — bouncer'ы не проверить, засчитываю на доверии."
+      echo "[!] CrowdSec запущен, но без cscli список bouncer'ов проверить не удалось."
       echo "Проверь сам: docker exec <контейнер crowdsec> cscli bouncers list"
-      BF_OK=1
       ;;
     error)
       if [ "$BF_OK" -eq 1 ]; then
@@ -1186,7 +1192,7 @@ cmd_audit() {
     f2b_offer_install
   fi
   if [ "$BF_OK" -eq 0 ]; then
-    deduct 15 "нет рабочей защиты SSH от брутфорса (fail2ban с jail'ом sshd или CrowdSec с bouncer'ом)"
+    deduct 15 "не подтверждена защита SSH от брутфорса (fail2ban с jail'ом SSH или CrowdSec с bouncer'ом)"
   fi
 
   echo
@@ -1274,10 +1280,11 @@ cmd_audit() {
   fi
 
   if command -v ss >/dev/null; then
-    local risky
-    risky=$(ss -tln 2>/dev/null | risky_listeners)
+    local risky sockets
     echo
-    if [ -n "$risky" ]; then
+    if ! sockets=$(ss -tln 2>/dev/null) || [ -z "$sockets" ]; then
+      echo "[!] Не удалось получить список TCP-портов. Проверь ss -tln вручную."
+    elif risky=$(risky_listeners <<< "$sockets") && [ -n "$risky" ]; then
       echo "[!] Базы данных, кэши или Docker API слушают не только localhost:"
       printf '%s\n' "$risky" | sed 's/^/  /'
       echo "Если firewall их не режет — к ним можно подключиться из интернета. Надёжнее привязать службу к 127.0.0.1 (bind-address / bind / -p 127.0.0.1:...)."
@@ -1332,12 +1339,14 @@ cmd_disk() {
   echo
   echo "=== Read-only разделы (реальные файловые системы) ==="
   if command -v findmnt >/dev/null; then
-    RO_MOUNTS=$(findmnt -rn -t ext2,ext3,ext4,xfs,btrfs,f2fs -o TARGET,FSTYPE,OPTIONS 2>/dev/null | awk '$3 ~ /(^|,)ro(,|$)/')
-    if [ -n "$RO_MOUNTS" ]; then
+    local mounts
+    if ! mounts=$(findmnt -rn -t ext2,ext3,ext4,xfs,btrfs,f2fs -o TARGET,FSTYPE,OPTIONS 2>/dev/null) || [ -z "$mounts" ]; then
+      echo "Нет данных о разделах поддерживаемых типов."
+    elif RO_MOUNTS=$(awk '$3 ~ /(^|,)ro(,|$)/' <<< "$mounts") && [ -n "$RO_MOUNTS" ]; then
       echo "[!] Смонтированы только для чтения (бывает намеренно, но может быть аварийным remount-ro после ошибки ФС):"
       echo "$RO_MOUNTS"
     else
-      echo "Все реальные файловые системы смонтированы для записи."
+      echo "Среди проверенных разделов нет смонтированных только для чтения."
     fi
   else
     echo "findmnt недоступен (util-linux), проверка пропущена."
@@ -1380,13 +1389,17 @@ cmd_ssl() {
   fi
 
   domain="${domain#*://}"
-  domain="${domain%%/*}"
+  domain="${domain%%[/?#]*}"
 
   local port=443 is_ipv6=0 rest
   if [[ "$domain" == \[*\]* ]]; then
     # IPv6 в скобках: [2001:db8::1] или [2001:db8::1]:8443
     is_ipv6=1
     rest="${domain#*]}"
+    if [[ -n "$rest" && "$rest" != :* ]]; then
+      echo "[!] Недопустимые символы после IPv6-адреса."
+      return 1
+    fi
     domain="${domain%%]*}"
     domain="${domain#[}"
     [[ "$rest" == :* ]] && port="${rest#:}"
@@ -1397,7 +1410,11 @@ cmd_ssl() {
     port="${domain##*:}"
     domain="${domain%%:*}"
   fi
-  if ! [[ "$port" =~ ^[0-9]+$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
+  if [[ -z "$domain" || "$domain" == *@* || "$domain" == *[[:space:]]* ]]; then
+    echo "[!] Укажи домен или IP без логина, пароля и пробелов."
+    return 1
+  fi
+  if ! [[ "$port" =~ ^[0-9]{1,5}$ ]] || [ "$port" -lt 1 ] || [ "$port" -gt 65535 ]; then
     echo "Некорректный порт в адресе: $port"
     return 1
   fi
@@ -1430,26 +1447,27 @@ cmd_ssl() {
   local out rc
   out=$(run_with_timeout 10 openssl s_client "${conn_args[@]}" "${verify_args[@]}" </dev/null 2>&1)
   rc=$?
-  # Старый openssl может не знать -verify_hostname/-verify_ip — тогда повторяем без проверки имени
-  if grep -qiE 'unknown option|usage:' <<< "$out"; then
-    out=$(run_with_timeout 10 openssl s_client "${conn_args[@]}" </dev/null 2>&1)
-    rc=$?
+  if [ "$rc" -eq 124 ]; then
+    echo "[!] Проверка TLS не завершилась за 10 секунд ($target)."
+    return 1
+  elif [ "$rc" -ne 0 ] && grep -qiE 'unknown option|usage:|unrecognized option' <<< "$out"; then
+    echo "[!] OpenSSL не поддерживает параметры проверки имени или IP. Обнови OpenSSL."
+    return 1
   fi
 
   local pem
   pem=$(printf '%s\n' "$out" | sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/p')
   if [ -z "$pem" ]; then
-    if [ "$rc" -eq 124 ]; then
-      echo "Сервер не ответил за 10 секунд ($target) — порт закрыт файрволом или хост недоступен."
-    else
-      echo "Не удалось получить сертификат ($target) — сервер не отвечает, на порту нет TLS или неверное имя."
-    fi
+    echo "Не удалось получить сертификат ($target) — сервер не отвечает, на порту нет TLS или неверное имя."
     return 1
   fi
 
-  printf '%s\n' "$pem" | openssl x509 -noout -subject -issuer -dates 2>/dev/null
+  if ! openssl x509 -noout -subject -issuer -dates <<< "$pem" 2>/dev/null; then
+    echo "[!] Не удалось разобрать сертификат."
+    return 1
+  fi
 
-  local end end_ts days=""
+  local end end_ts days="" failed=0
   end=$(printf '%s\n' "$pem" | openssl x509 -noout -enddate 2>/dev/null | cut -d= -f2)
   end_ts=$(date -d "$end" +%s 2>/dev/null)
   [ -n "$end_ts" ] && days=$(( (end_ts - $(date +%s)) / 86400 ))
@@ -1457,6 +1475,7 @@ cmd_ssl() {
   echo
   if ! printf '%s\n' "$pem" | openssl x509 -noout -checkend 0 >/dev/null 2>&1; then
     echo "[!] Сертификат ИСТЁК ($end)."
+    failed=1
   elif ! printf '%s\n' "$pem" | openssl x509 -noout -checkend 1209600 >/dev/null 2>&1; then
     echo "[!] Сертификат истекает меньше чем через 14 дней${days:+ (осталось дней: $days)} — проверь автопродление (например, certbot renew --dry-run)."
   else
@@ -1466,16 +1485,22 @@ cmd_ssl() {
   local vline
   vline=$(printf '%s\n' "$out" | sed -nE 's/^[[:space:]]*Verify return code: //p' | tail -1)
   case "$vline" in
-    "0 (ok)") echo "Цепочка доверия и имя в сертификате: OK" ;;
-    "") echo "Результат проверки цепочки не получен." ;;
-    *) echo "[!] Проверка цепочки/имени не прошла: $vline (самоподписанный сертификат, нет промежуточного или сертификат выдан на другое имя)" ;;
+    "0 (ok)") ;;
+    "") echo "[!] Результат проверки цепочки не получен."; failed=1 ;;
+    *) echo "[!] Проверка цепочки/имени не прошла: $vline"; failed=1 ;;
   esac
+  if [ "$rc" -ne 0 ]; then
+    echo "[!] OpenSSL завершился с кодом $rc."
+    return 1
+  fi
+  [ "$failed" -eq 0 ] || return 1
+  echo "Цепочка доверия и имя в сертификате: OK"
 }
 
 # ---------- 14. Nmap outbound ----------
 cmd_nmap() {
   echo -e "\n########## Nmap outbound (не режет ли хостер исходящие порты) ##########\n"
-  local MX_IP RELAY_IP
+  local MX_IP RELAY_IP rc=0
   command -v nmap >/dev/null || pkg_install_quiet nmap
   if ! command -v nmap >/dev/null; then
     echo "nmap не установлен, пропускаю проверку."
@@ -1484,7 +1509,7 @@ cmd_nmap() {
   fi
 
   echo "=== Общая проверка (45.33.32.156 = scanme.nmap.org, официальная тестовая цель Nmap) ==="
-  nmap -Pn -n --host-timeout 20s -p 22,80,443,9929,31337 45.33.32.156
+  nmap -Pn -n --host-timeout 20s -p 22,80,443,9929,31337 45.33.32.156 || rc=$?
 
   echo
   echo "=== Исходящий SMTP (часто режут хостеры для борьбы со спамом) ==="
@@ -1495,7 +1520,7 @@ cmd_nmap() {
     MX_IP="142.250.27.27"
     echo "--- Порт 25 (MX-сервер Google, DNS недоступен — резервный IP $MX_IP) ---"
   fi
-  nmap -Pn -n --host-timeout 20s -p 25 "$MX_IP"
+  nmap -Pn -n --host-timeout 20s -p 25 "$MX_IP" || rc=$?
 
   echo "--- Порты 465, 587 (клиентский релей Google smtp.gmail.com) ---"
   RELAY_IP=$(getent ahostsv4 smtp.gmail.com 2>/dev/null | awk '{print $1; exit}')
@@ -1505,20 +1530,21 @@ cmd_nmap() {
     RELAY_IP="64.233.184.108"
     echo "DNS недоступен, используется резервный IP: $RELAY_IP"
   fi
-  nmap -Pn -n --host-timeout 20s -p 465,587 "$RELAY_IP"
+  nmap -Pn -n --host-timeout 20s -p 465,587 "$RELAY_IP" || rc=$?
 
   echo
   echo "=== DNS/DoT наружу (Cloudflare 1.1.1.1, Google 8.8.8.8) ==="
-  nmap -Pn -n --host-timeout 20s -p 53,443,853 1.1.1.1
-  nmap -Pn -n --host-timeout 20s -p 53 8.8.8.8
+  nmap -Pn -n --host-timeout 20s -p 53,443,853 1.1.1.1 || rc=$?
+  nmap -Pn -n --host-timeout 20s -p 53 8.8.8.8 || rc=$?
 
   echo
   echo "Как читать результат:"
-  echo "  open     — порт доступен, хостер не режет"
-  echo "  filtered — пакет ушёл, но ответа нет: хостер (или фаервол по пути) дропает пакеты"
+  echo "  open     — порт доступен на проверенном адресе"
+  echo "  filtered — нет однозначного ответа о состоянии порта"
   echo "  closed   — пакет дошёл до хоста, тот ответил RST: служба не слушает, но блокировки нет"
   echo
-  echo "Filtered на 25/465/587 обычно значит, что хостер режет исходящую почту."
+  echo "По одному результату filtered определить место блокировки нельзя."
+  return "$rc"
 }
 
 # Эталонные SHA-256 архивов Ookla Speedtest CLI (для версии из OOKLA_VERSION).
@@ -1584,7 +1610,7 @@ ookla_get_cli() {
 
   url="https://install.speedtest.net/app/cli/ookla-speedtest-${OOKLA_VERSION}-linux-${arch}.tgz"
   local tgz="$tmpdir/ookla.tgz"
-  if ! { curl -fsSL --connect-timeout 5 --max-time 30 -o "$tgz" "$url" 2>/dev/null \
+  if ! { curl -q -fsSL --proto '=https' --connect-timeout 5 --max-time 30 -o "$tgz" "$url" 2>/dev/null \
          || wget -q --tries=2 -O "$tgz" --timeout=30 "$url" 2>/dev/null; } \
      || [ ! -s "$tgz" ]; then
     echo "[!] Не удалось скачать Ookla Speedtest CLI ($url) — сеть недоступна или версия в ссылке устарела (поменяй OOKLA_VERSION в начале скрипта)."
@@ -1604,7 +1630,9 @@ ookla_get_cli() {
   fi
   if [ -n "$want" ]; then
     if [ -z "$got" ]; then
-      echo "[i] sha256sum/shasum не найдены — проверка SHA-256 архива пропущена."
+      echo "[!] Задан SHA-256, но вычислить хеш архива не удалось. Установи sha256sum или shasum."
+      rm -rf "$tmpdir"
+      return 1
     elif [ "$got" != "$want" ]; then
       echo "[!] SHA-256 архива Ookla CLI не совпал (ожидался $want, получен $got) — запускать не буду."
       rm -rf "$tmpdir"
@@ -1724,7 +1752,7 @@ cmd_ookla_ru() {
       fi
       res=$(printf '%s\n' "$out" | grep -F '"type":"result"' | tail -1)
       row=""
-      if [ -n "$res" ]; then
+      if [ "$rc" -eq 0 ] && [ -n "$res" ]; then
         row=$(printf '%s' "$res" | jq -r '[
             (.download.bandwidth * 8 / 1000000), (.upload.bandwidth * 8 / 1000000),
             (.ping.latency // 0), (.ping.jitter // 0), (.packetLoss // -1)
@@ -2253,7 +2281,7 @@ if [ -t 0 ] && [ "$NO_PROMPT" -eq 0 ]; then
   # 4. Отчёт в файл, если не передан флагами
   if [ -z "$OUTPUT_TXT" ] && [ -z "$OUTPUT_MD" ]; then
     echo
-    echo "Отчёт сохраняется в текущую папку после всех проверок. TXT — весь вывод простым текстом;"
+    echo "Отчёт сохраняется в текущую папку после всех проверок. TXT — лог без диалога и карты DPI//Checker;"
     echo "Markdown — то же плюс таблица-сводка сверху (ОС, CPU, оценки, скорости), удобно сравнивать VPS."
     read -rp "Сохранить отчёт? [1: нет (Enter), 2: TXT, 3: Markdown, 4: оба]: " REP_ANS
     DATE_TAG=$(date +%Y%m%d-%H%M)
@@ -2298,7 +2326,8 @@ TEMP_RAW="$WORKDIR/raw.log"
 SUMMARY_FILE="$WORKDIR/summary.tsv"
 : > "$TEMP_RAW"
 cleanup() {
-  [ -n "$WORKDIR" ] && rm -rf "$WORKDIR"
+  [ -z "${REPORT_TEMP:-}" ] || rm -f -- "$REPORT_TEMP"
+  [ -n "$WORKDIR" ] && rm -rf -- "$WORKDIR"
 }
 trap cleanup EXIT
 
@@ -2352,9 +2381,32 @@ if [ "$CACHE_AND_SHOW" = true ]; then
 fi
 
 # 2. Сохранение чистого TXT-отчёта без управляющих ANSI-последовательностей
+# Готовим файл рядом с целью, чтобы при ошибке не потерять прежний отчёт.
+save_report() {
+  local format="$1" dest="$2" dir
+  if [[ -L "$dest" || ( -e "$dest" && ! -f "$dest" ) ]]; then
+    echo "[!] Для отчёта нужен обычный файл, без символической ссылки." >&2
+    return 1
+  fi
+  dir=$(dirname -- "$dest") || return 1
+  REPORT_TEMP=$(mktemp -- "$dir/.vps-check-XXXXXX") || return 1
+  if {
+    if [ "$format" = txt ]; then
+      strip_ansi < "$TEMP_RAW" > "$REPORT_TEMP"
+    else
+      generate_markdown_report "$TEMP_RAW" "$REPORT_TEMP"
+    fi
+  } && mv -fT -- "$REPORT_TEMP" "$dest"; then
+    REPORT_TEMP=""
+    return 0
+  fi
+  rm -f -- "$REPORT_TEMP"
+  REPORT_TEMP=""
+  return 1
+}
 REPORT_RC=0
 if [ -n "$OUTPUT_TXT" ]; then
-  if strip_ansi < "$TEMP_RAW" > "$OUTPUT_TXT"; then
+  if save_report txt "$OUTPUT_TXT"; then
     echo -e "\n[✓] Текстовый отчёт сохранён в: $OUTPUT_TXT"
   else
     REPORT_RC=1
@@ -2364,7 +2416,7 @@ fi
 
 # 3. Сохранение структурированного Markdown-отчёта
 if [ -n "$OUTPUT_MD" ]; then
-  if generate_markdown_report "$TEMP_RAW" "$OUTPUT_MD"; then
+  if save_report md "$OUTPUT_MD"; then
     echo -e "[✓] Markdown-отчёт сохранён в: $OUTPUT_MD"
   else
     REPORT_RC=1
