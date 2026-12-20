@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Полный чек-лист для проверки VPS перед/после покупки.
-# 16 пунктов в пяти группах: machine (1-5), net (6-9), sec (10-11), ru (12-13), ip (14-16).
+# 16 основных пунктов в пяти группах и отдельная интерактивная проверка ТСПУ (17).
 # Запуск:
-#   bash vps-check.sh                      -> общий прогон: все 16 пунктов; всё нужное скрипт спросит перед стартом
+#   bash vps-check.sh                      -> общий прогон: 16 основных пунктов и ТСПУ по желанию
+#   bash vps-check.sh tspu                 -> только ТСПУ (17), интерактивно от root
 #   bash vps-check.sh net                  -> только группа «Сеть» (6-9); группы: machine, net, sec, ru, ip
 #   bash vps-check.sh sec,ru               -> несколько групп; можно смешивать с номерами: net,11
 #   bash vps-check.sh 3                    -> только пункт 3
@@ -18,10 +19,10 @@
 #               130 — прогон прерван по Ctrl+C (отчёты всё равно сохраняются)
 
 MIN_ITEM=1
-MAX_ITEM=16
+MAX_ITEM=17
 
-# Общий прогон (без аргументов, 0, all, все) — все пункты по порядку групп
-DEFAULT_ITEMS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16"
+# В общем прогоне DPI//Checker идёт последним и только с согласия пользователя.
+DEFAULT_ITEMS="1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17"
 
 # Всё временное (скачанные скрипты, сырой лог, Ookla CLI, сводка) живёт в одной папке WORKDIR.
 # Она создаётся до запуска проверок и удаляется целиком при выходе, в том числе по Ctrl+C.
@@ -251,7 +252,7 @@ pkg_install() {
         updated=1
         break
       fi
-      if printf '%s\n' "$out" | grep -qi "lock"; then
+      if grep -qi "lock" <<< "$out"; then
         [ "$try" -eq 1 ] && echo "[i] apt занят другим процессом (на свежем VPS это обычно автообновления) — жду до минуты..."
         sleep 10
         continue
@@ -362,6 +363,8 @@ IP и сервисы (ip)
   14) IP Quality       - ASN, risk score, доступность сервисов, блэклисты (check.place)
   15) Geolocation      - в какой стране тебя видят сервисы (ipregion)
   16) Censorcheck geo  - не банит ли зарубежный сервис сам IP по гео (в отличие от 13 — DPI РФ)
+В общем прогоне по согласию или отдельно (только root, интерактивный терминал):
+  17) DPI//Checker     - проверка ТСПУ с картой России (17 или tspu), с -y пропускается
 0)  Общий прогон — все пункты по порядку (то же без аргументов, all или все)
 
 Запуск:
@@ -371,7 +374,7 @@ IP и сервисы (ip)
 Без скачивания — аргументы после скобки:
   bash <(curl -sL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
 Перед стартом скрипт сразу спрашивает всё нужное (домен для SSL, согласие на Ookla, fail2ban, отчёт) —
-дальше проверки идут без остановок, можно отойти.
+дальше основные проверки идут без остановок. Пункт 17 задаёт вопросы во время работы.
 Отчёты пишутся после всех проверок (без флагов скрипт спросит сам):
   -o report.txt  -> чистый текст        -m report.md  -> Markdown с таблицей-сводкой; можно оба
 Без вопросов (tmux, cron): -y — домен для 11 тогда передавай аргументом, fail2ban не ставится
@@ -391,6 +394,7 @@ item_group() {
     10|11) echo "sec" ;;
     12|13) echo "ru" ;;
     14|15|16) echo "ip" ;;
+    17) echo "tspu" ;;
   esac
 }
 
@@ -401,6 +405,7 @@ group_items() {
     sec) echo "10 11" ;;
     ru) echo "12 13" ;;
     ip) echo "14 15 16" ;;
+    tspu) echo "17" ;;
   esac
 }
 
@@ -411,6 +416,7 @@ group_title() {
     sec) echo "Безопасность (пункты 10-11)" ;;
     ru) echo "Доступность из РФ (пункты 12-13)" ;;
     ip) echo "IP и сервисы (пункты 14-16)" ;;
+    tspu) echo "Интерактивная проверка ТСПУ (пункт 17)" ;;
   esac
 }
 
@@ -422,6 +428,7 @@ group_by_name() {
     sec|security|безопасность|Безопасность) echo "sec" ;;
     ru|rf|рф|РФ|россия|Россия) echo "ru" ;;
     ip|IP|services|сервисы|Сервисы) echo "ip" ;;
+    tspu|тспу|ТСПУ) echo "tspu" ;;
   esac
 }
 
@@ -443,6 +450,7 @@ item_func() {
     14) echo "cmd_ipquality" ;;
     15) echo "cmd_geo" ;;
     16) echo "cmd_geoblock" ;;
+    17) echo "cmd_tspu" ;;
   esac
 }
 
@@ -465,6 +473,7 @@ item_name() {
     14) echo "IP Quality" ;;
     15) echo "Geolocation" ;;
     16) echo "Censorcheck (geoblock)" ;;
+    17) echo "DPI//Checker (ТСПУ)" ;;
     *) echo "Пункт $1" ;;
   esac
 }
@@ -497,6 +506,25 @@ cmd_geo() { run "Geolocation Check" "fetch_run 'Geolocation' 'https://raw.github
 cmd_censor_dpi() { run "Censorcheck (DPI mode)" "fetch_run 'Censorcheck' 'https://raw.githubusercontent.com/vernette/censorcheck/master/censorcheck.sh' --mode dpi"; }
 cmd_geoblock() { run "Censorcheck (geoblock mode)" "fetch_run 'Censorcheck geoblock' 'https://raw.githubusercontent.com/vernette/censorcheck/master/censorcheck.sh' --mode geoblock --no-dns"; }
 cmd_bench() { run "Bench.sh (Teddysun)" "fetch_run 'Bench.sh' 'https://bench.sh'"; }
+cmd_tspu() {
+  local script="$WORKDIR/dpichecker.sh" rc
+  local expected="8c1a6ef2bf9da04e41fe855fc9a903e1acffaf3e5adef430931e47c9537b7c4a"
+  echo -e "\n########## DPI//Checker (ТСПУ) ##########\n"
+  if ! curl -q -fsSL --proto '=https' --max-time 45 -o "$script" https://dpichecker.st/check.sh; then
+    echo "[!] Не удалось скачать DPI//Checker. Проверь curl и доступ к dpichecker.st."
+    return 1
+  fi
+  if ! (cd "$WORKDIR" && printf '%s  dpichecker.sh\n' "$expected" | sha256sum -c - >/dev/null); then
+    echo "[!] Проверка SHA-256 не пройдена. Проверь sha256sum и версию check.sh. Запуск отменён."
+    return 1
+  fi
+  # Интерактивное меню, ключ API и карта не должны попадать в tee и отчёты.
+  bash "$script" </dev/tty >/dev/tty 2>&1
+  rc=$?
+  echo "DPI//Checker завершился с кодом $rc. Результаты проверки видны только в терминале."
+  return "$rc"
+}
+
 cmd_sysbench() {
   echo -e "\n########## sysbench CPU ##########\n"
   command -v sysbench >/dev/null || pkg_install_quiet sysbench
@@ -617,7 +645,7 @@ cmd_globalping() {
 # Смотрим только INPUT: Docker пишет свои ACCEPT в FORWARD/DOCKER, и раньше это выглядело как «firewall есть».
 # Правила fail2ban/CrowdSec не считаются: они банят отдельные IP, а не закрывают порты.
 fw_iptables_input_active() {
-  grep -vE 'f2b-|fail2ban|crowdsec' | grep -qE '^-P INPUT DROP|^-A INPUT .*-j (DROP|REJECT)'
+  grep -vE 'f2b-|fail2ban|crowdsec' | grep -E '^-P INPUT DROP|^-A INPUT .*-j (DROP|REJECT)' >/dev/null
 }
 
 # То же для `nft list ruleset` (stdin): цепочка с hook input, где есть policy drop или правило drop/reject.
@@ -807,7 +835,7 @@ cmd_audit() {
   FW_ACTIVE=0
   if command -v ufw >/dev/null; then
     echo "--- ufw ---"
-    if LC_ALL=C ufw status 2>/dev/null | grep -q "Status: active"; then
+    if LC_ALL=C ufw status 2>/dev/null | grep "Status: active" >/dev/null; then
       ufw status verbose 2>/dev/null
       FW_ACTIVE=1
     else
@@ -820,7 +848,7 @@ cmd_audit() {
   fi
   if command -v firewall-cmd >/dev/null; then
     echo "--- firewalld ---"
-    if firewall-cmd --state 2>/dev/null | grep -q running; then
+    if firewall-cmd --state 2>/dev/null | grep -x running >/dev/null; then
       firewall-cmd --list-all 2>/dev/null
       FW_ACTIVE=1
     else
@@ -939,7 +967,7 @@ cmd_audit() {
 
   # Есть ли SSH среди jail'ов в выводе `fail2ban-client status` (stdin)
   f2b_has_ssh_jail() {
-    sed -nE 's/.*Jail list:[[:space:]]*//p' | grep -qi 'ssh'
+    sed -nE 's/.*Jail list:[[:space:]]*//p' | grep -i 'ssh' >/dev/null
   }
 
   f2b_jail_hint() {
@@ -1061,7 +1089,7 @@ cmd_audit() {
       if [ "$is_root" -eq 1 ]; then cs_state="error"; else cs_state="unreadable"; fi
     elif [ -z "$cs_out" ]; then
       cs_state="none"
-    elif printf '%s\n' "$cs_out" | head -1 | grep -qiE '^"?name"?,'; then
+    elif grep -qiE '^"?name"?,' <<< "${cs_out%%$'\n'*}"; then
       n_bouncers=$(printf '%s\n' "$cs_out" | tail -n +2 | grep -c .)
       if [ "$n_bouncers" -gt 0 ]; then cs_state="ok"; else cs_state="none"; fi
     else
@@ -1403,7 +1431,7 @@ cmd_ssl() {
   out=$(run_with_timeout 10 openssl s_client "${conn_args[@]}" "${verify_args[@]}" </dev/null 2>&1)
   rc=$?
   # Старый openssl может не знать -verify_hostname/-verify_ip — тогда повторяем без проверки имени
-  if printf '%s\n' "$out" | grep -qiE 'unknown option|usage:'; then
+  if grep -qiE 'unknown option|usage:' <<< "$out"; then
     out=$(run_with_timeout 10 openssl s_client "${conn_args[@]}" </dev/null 2>&1)
     rc=$?
   fi
@@ -1519,7 +1547,7 @@ ookla_get_cli() {
   OOKLA_BIN=""
   st=$(command -v speedtest 2>/dev/null) || st=""
   # у python-speedtest-cli бинарь тоже называется speedtest, поэтому проверяем, что он от Ookla
-  if [ -n "$st" ] && "$st" --version 2>&1 | grep -qi ookla; then
+  if [ -n "$st" ] && "$st" --version 2>&1 | grep -i ookla >/dev/null; then
     OOKLA_BIN="$st"
     return 0
   fi
@@ -1951,6 +1979,17 @@ expand_selection() {
     elif [[ "$part" =~ ^([0-9]+)-([0-9]+)$ ]]; then
       start="${BASH_REMATCH[1]}"
       end="${BASH_REMATCH[2]}"
+      # Bash трактует 08 и 09 как восьмеричные числа. До арифметики
+      # убираем ведущие нули и ограничиваем длину слишком больших чисел.
+      start=${start#"${start%%[!0]*}"}
+      end=${end#"${end%%[!0]*}"}
+      start=${start:-0}
+      end=${end:-0}
+      if [ "${#start}" -gt "${#MAX_ITEM}" ]; then
+        echo "Диапазон $part за пределами $MIN_ITEM-$MAX_ITEM, пропускаю" >&2
+        continue
+      fi
+      [ "${#end}" -gt "${#MAX_ITEM}" ] && end=$((MAX_ITEM + 1))
       if [ "$start" -gt "$end" ]; then
         echo "Пропускаю некорректный диапазон $part (начало больше конца)" >&2
         continue
@@ -1959,7 +1998,9 @@ expand_selection() {
       [ "$end" -gt "$MAX_ITEM" ] && { echo "Диапазон $part выходит за $MIN_ITEM-$MAX_ITEM, обрезаю до $MAX_ITEM" >&2; end=$MAX_ITEM; }
       for ((i=start; i<=end; i++)); do add_item "$i"; done
     elif [[ "$part" =~ ^[0-9]+$ ]]; then
-      if [ "$part" -lt "$MIN_ITEM" ] || [ "$part" -gt "$MAX_ITEM" ]; then
+      part=${part#"${part%%[!0]*}"}
+      part=${part:-0}
+      if [ "${#part}" -gt "${#MAX_ITEM}" ] || [ "$part" -lt "$MIN_ITEM" ] || [ "$part" -gt "$MAX_ITEM" ]; then
         echo "Пункта $part не существует (доступны $MIN_ITEM-$MAX_ITEM), пропускаю" >&2
         continue
       fi
@@ -2135,11 +2176,29 @@ ask_yn() {
 }
 
 # ---------- вопросы перед стартом (только в настоящем терминале и без -y) ----------
-# Всё, что нужно от пользователя, спрашиваем сразу: дальше проверки идут без остановок, и можно отойти
+# DPI//Checker запускается только после явного согласия перед стартом.
+SKIP_REASON[17]="нужен интерактивный терминал без -y. Проверить отдельно: vps-check tspu"
 CACHE_AND_SHOW=false
 ASKED=0
 if [ -t 0 ] && [ "$NO_PROMPT" -eq 0 ]; then
-  echo "Перед стартом — несколько вопросов, дальше проверки пойдут без остановок (можно отойти от терминала)."
+  echo "Перед стартом — несколько вопросов."
+  if in_sel 17; then
+    if [ "$EUID" -ne 0 ]; then
+      SKIP_REASON[17]="для DPI//Checker нужны права root"
+    elif ! ( : <>/dev/tty ) 2>/dev/null; then
+      SKIP_REASON[17]="нет доступа к /dev/tty"
+    else
+      echo "Пункт 17 проверяет блокировку ТСПУ из регионов России. Для карты останься у терминала."
+      echo "Скрипт dpichecker.st запускает Xray от root, может установить Certbot, выпустить сертификат"
+      echo "и временно изменить правила файрвола для TCP/443. Данные подключения получит DPI//Checker."
+      echo "В отчёт попадёт только статус запуска. Сам DPI//Checker задаст вопросы во время проверки."
+      if ask_yn "Включить проверку ТСПУ (DPI//Checker) в этот прогон?" n; then
+        unset 'SKIP_REASON[17]'
+      else
+        SKIP_REASON[17]="ты отказался от проверки ТСПУ перед стартом"
+      fi
+    fi
+  fi
 
   # 1. Домен для SSL-проверки
   if in_sel 11 && [ -z "$TARGET_DOMAIN" ]; then
@@ -2293,10 +2352,12 @@ if [ "$CACHE_AND_SHOW" = true ]; then
 fi
 
 # 2. Сохранение чистого TXT-отчёта без управляющих ANSI-последовательностей
+REPORT_RC=0
 if [ -n "$OUTPUT_TXT" ]; then
   if strip_ansi < "$TEMP_RAW" > "$OUTPUT_TXT"; then
     echo -e "\n[✓] Текстовый отчёт сохранён в: $OUTPUT_TXT"
   else
+    REPORT_RC=1
     echo -e "\n[!] Не удалось сохранить TXT-отчёт в: $OUTPUT_TXT (проверь путь и права доступа)" >&2
   fi
 fi
@@ -2306,6 +2367,7 @@ if [ -n "$OUTPUT_MD" ]; then
   if generate_markdown_report "$TEMP_RAW" "$OUTPUT_MD"; then
     echo -e "[✓] Markdown-отчёт сохранён в: $OUTPUT_MD"
   else
+    REPORT_RC=1
     echo -e "[!] Не удалось создать Markdown-отчёт в: $OUTPUT_MD" >&2
   fi
 fi
@@ -2314,7 +2376,7 @@ fi
 if [ "$INTERRUPTED" -eq 1 ]; then
   exit 130
 fi
-if [ "$DISPATCH_RC" -ne 0 ] || [ "$TEE_RC" -ne 0 ]; then
+if [ "$DISPATCH_RC" -ne 0 ] || [ "$TEE_RC" -ne 0 ] || [ "$REPORT_RC" -ne 0 ]; then
   exit 1
 fi
 exit 0
