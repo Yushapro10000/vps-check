@@ -67,6 +67,16 @@ check 1 9,12
 grep -q 'mock mtr' log
 grep -q 'с ошибкой: 2' log
 
+# Globalping возвращает ошибку, а заглушка curl оставляет пустые файлы.
+# Проверяем состав группы по отчёту, без запуска загруженных скриптов.
+for selection in ru ip рф,сервисы,services,ru,17; do
+  check 1 -m group.md "$selection"
+  [[ $(awk -F'|' '/^\| [0-9]+ \|/ {print $2 + 0}' group.md | paste -sd, -) == 12,13,14,15,16,17 ]]
+  if grep -q '^>>>>>>>>>> ' log; then exit 1; fi
+done
+check 0 -m mixed.md 11,17
+grep -q '^## Доступность из России (пункты 12–17)' mixed.md
+
 export SCENARIO=ok
 check 0 11 https://example.test:8443/path
 grep -q 'example.test:8443' log

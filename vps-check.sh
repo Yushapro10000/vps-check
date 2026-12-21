@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Полный чек-лист для проверки VPS перед/после покупки.
-# 17 пунктов в пяти группах. Проверка ТСПУ идёт последней с согласия пользователя.
+# 17 пунктов в четырёх группах. Проверка ТСПУ идёт последней с согласия пользователя.
 # Запуск:
 #   bash vps-check.sh                      -> общий прогон: пункты 1–17, перед стартом спрашиваем согласие на ТСПУ
 #   bash vps-check.sh tspu                 -> только ТСПУ (17), интерактивно от root
-#   bash vps-check.sh net                  -> только группа «Сеть» (6-9); группы: machine, net, sec, ru, ip
+#   bash vps-check.sh net                  -> только группа «Сеть» (6-9); группы: machine, net, sec, ru
 #   bash vps-check.sh sec,ru               -> несколько групп; можно смешивать с номерами: net,11
 #   bash vps-check.sh 3                    -> только пункт 3
 #   bash vps-check.sh 2,4,6-9              -> пункты 2, 4, 6, 7, 8, 9
@@ -14,7 +14,7 @@
 #   bash vps-check.sh -y 10                -> без вопросов (tmux, cron)
 #   bash vps-check.sh menu                 -> список пунктов и групп
 # Без скачивания — аргументы после скобки:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
+#   bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) ru
 # Код возврата: 0 — все пункты прошли, 1 — хотя бы один пункт с ошибкой или неверные аргументы,
 #               130 — прогон прерван по Ctrl+C (отчёты всё равно сохраняются)
 
@@ -364,25 +364,26 @@ menu() {
 Безопасность (sec)
   10) Security Audit   - SSH, firewall, Docker, fail2ban/CrowdSec, автообновления, опасные порты + оценка
   11) SSL Check        - сертификат домена: срок, цепочка доверия (домен спросит, если не указан)
-Доступность из РФ (ru)
-  12) Globalping       - доступен ли ЭТОТ сервер с проверочных нод в РФ (ping + mtr)
-  13) Censorcheck DPI  - DNS-резолверы (DoH/DoT) и доступность сайтов, DPI-блокировки
-IP и сервисы (ip, пункты 14–17)
+Доступность из России (ru, пункты 12–17)
+  12) Globalping       - связь с VPS из России (ping и mtr с российских узлов)
+  13) Censorcheck DPI  - проверка DNS (DoH/DoT) и доступа к сайтам со стороны VPS
   14) IP Quality       - ASN, risk score, доступность сервисов, блэклисты (check.place)
   15) Geolocation      - в какой стране тебя видят сервисы (ipregion)
-  16) Censorcheck geo  - не банит ли зарубежный сервис сам IP по гео (в отличие от 13 — DPI РФ)
+  16) Censorcheck geo  - ограничивают ли зарубежные сервисы доступ с IP этого VPS
   17) DPI//Checker     - подключение к этому VPS из регионов России через Xray, карта доступности
       Источник: Telegram-бот @dpi_checker_robot (https://t.me/dpi_checker_robot)
       Требуются root, терминал и согласие перед стартом. С -y пункт пропускается.
 0)  Общий прогон — пункты 1–17 по порядку (то же без аргументов, all или все)
 
 Запуск:
+  bash vps-check.sh ru                -> доступность из России, IP и сервисы (12–17). Также: рф, ip, сервисы
+  bash vps-check.sh 12,17             -> только подключение к VPS из России (Globalping и DPI//Checker)
   bash vps-check.sh net               -> группа целиком; несколько групп: sec,ru; вместе с номерами: net,11
   bash vps-check.sh 2,4,6-9           -> отдельные пункты и диапазоны
   bash vps-check.sh 11 example.com    -> SSL-проверка домена
   bash vps-check.sh tspu              -> только пункт 17 (то же, что bash vps-check.sh 17)
 Без скачивания — аргументы после скобки:
-  bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
+  bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) ru
 Перед стартом скрипт сразу спрашивает всё нужное (домен для SSL, согласие на Ookla, fail2ban, отчёт) —
 пункты 10 и 17 могут задать дополнительные вопросы во время работы.
 Отчёты пишутся после всех проверок (без флагов скрипт спросит сам):
@@ -396,14 +397,13 @@ EOF
 }
 
 # ---------- пункты: номер → группа, функция, имя ----------
-# Группы: machine — сама машина, net — сеть, sec — безопасность, ru — доступность из РФ, ip — IP и сервисы
+# Группы: machine — сама машина, net — сеть, sec — безопасность, ru — доступность из России, IP и сервисы
 item_group() {
   case "$1" in
     1|2|3|4|5) echo "machine" ;;
     6|7|8|9) echo "net" ;;
     10|11) echo "sec" ;;
-    12|13) echo "ru" ;;
-    14|15|16|17) echo "ip" ;;
+    12|13|14|15|16|17) echo "ru" ;;
   esac
 }
 
@@ -412,8 +412,7 @@ group_items() {
     machine) echo "1 2 3 4 5" ;;
     net) echo "6 7 8 9" ;;
     sec) echo "10 11" ;;
-    ru) echo "12 13" ;;
-    ip) echo "14 15 16 17" ;;
+    ru) echo "12 13 14 15 16 17" ;;
   esac
 }
 
@@ -422,8 +421,7 @@ group_title() {
     machine) echo "Машина: CPU, память, диск (пункты 1-5)" ;;
     net) echo "Сеть: скорость и исходящие порты (пункты 6-9)" ;;
     sec) echo "Безопасность (пункты 10-11)" ;;
-    ru) echo "Доступность из РФ (пункты 12-13)" ;;
-    ip) echo "IP и сервисы (пункты 14-17)" ;;
+    ru) echo "Доступность из России (пункты 12–17)" ;;
   esac
 }
 
@@ -433,8 +431,7 @@ group_by_name() {
     machine|hw|hardware|машина|Машина|железо) echo "machine" ;;
     net|network|сеть|Сеть) echo "net" ;;
     sec|security|безопасность|Безопасность) echo "sec" ;;
-    ru|rf|рф|РФ|россия|Россия) echo "ru" ;;
-    ip|IP|services|сервисы|Сервисы) echo "ip" ;;
+    ru|rf|рф|РФ|россия|Россия|ip|IP|services|сервисы|Сервисы) echo "ru" ;;
   esac
 }
 
@@ -2147,8 +2144,8 @@ dispatch() {
     return 130
   fi
   # Проверяли доступность из РФ — подсказываем, чем сверить результат снаружи
-  case " $items " in
-    *" 12 "*|*" 13 "*) tg_bots_hint ;;
+  case " $groups " in
+    *" ru "*) tg_bots_hint ;;
   esac
   [ "$FAILED" -eq 0 ]
 }
@@ -2163,7 +2160,7 @@ esac
 
 BAD_PARTS=$(bad_selection_parts "${ARG:-0}")
 if [ -n "$BAD_PARTS" ]; then
-  echo "Неизвестный аргумент: $BAD_PARTS. Пункты — номера 1-$MAX_ITEM и диапазоны (6-9), группы — machine, net, sec, ru, ip." >&2
+  echo "Неизвестный аргумент: $BAD_PARTS. Пункты — номера 1-$MAX_ITEM и диапазоны (6-9), группы — machine, net, sec, ru." >&2
   echo >&2
   menu
   exit 1
