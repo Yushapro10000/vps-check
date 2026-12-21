@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Полный чек-лист для проверки VPS перед/после покупки.
-# 16 основных пунктов в пяти группах и отдельная интерактивная проверка ТСПУ (17).
+# 17 пунктов в пяти группах. Проверка ТСПУ идёт последней с согласия пользователя.
 # Запуск:
-#   bash vps-check.sh                      -> общий прогон: 16 основных пунктов и ТСПУ по желанию
+#   bash vps-check.sh                      -> общий прогон: пункты 1–17, перед стартом спрашиваем согласие на ТСПУ
 #   bash vps-check.sh tspu                 -> только ТСПУ (17), интерактивно от root
 #   bash vps-check.sh net                  -> только группа «Сеть» (6-9); группы: machine, net, sec, ru, ip
 #   bash vps-check.sh sec,ru               -> несколько групп; можно смешивать с номерами: net,11
@@ -367,18 +367,20 @@ menu() {
 Доступность из РФ (ru)
   12) Globalping       - доступен ли ЭТОТ сервер с проверочных нод в РФ (ping + mtr)
   13) Censorcheck DPI  - DNS-резолверы (DoH/DoT) и доступность сайтов, DPI-блокировки
-IP и сервисы (ip)
+IP и сервисы (ip, пункты 14–17)
   14) IP Quality       - ASN, risk score, доступность сервисов, блэклисты (check.place)
   15) Geolocation      - в какой стране тебя видят сервисы (ipregion)
   16) Censorcheck geo  - не банит ли зарубежный сервис сам IP по гео (в отличие от 13 — DPI РФ)
-В общем прогоне по согласию или отдельно (только root, интерактивный терминал):
-  17) DPI//Checker     - проверка ТСПУ с картой России (17 или tspu), с -y пропускается
-0)  Общий прогон — все пункты по порядку (то же без аргументов, all или все)
+  17) DPI//Checker     - подключение к этому VPS из регионов России через Xray, карта доступности
+      Источник: Telegram-бот @dpi_checker_robot (https://t.me/dpi_checker_robot)
+      Требуются root, терминал и согласие перед стартом. С -y пункт пропускается.
+0)  Общий прогон — пункты 1–17 по порядку (то же без аргументов, all или все)
 
 Запуск:
   bash vps-check.sh net               -> группа целиком; несколько групп: sec,ru; вместе с номерами: net,11
   bash vps-check.sh 2,4,6-9           -> отдельные пункты и диапазоны
   bash vps-check.sh 11 example.com    -> SSL-проверка домена
+  bash vps-check.sh tspu              -> только пункт 17 (то же, что bash vps-check.sh 17)
 Без скачивания — аргументы после скобки:
   bash <(curl -fsSL https://raw.githubusercontent.com/Yushapro10000/vps-check/main/vps-check.sh) net
 Перед стартом скрипт сразу спрашивает всё нужное (домен для SSL, согласие на Ookla, fail2ban, отчёт) —
@@ -401,8 +403,7 @@ item_group() {
     6|7|8|9) echo "net" ;;
     10|11) echo "sec" ;;
     12|13) echo "ru" ;;
-    14|15|16) echo "ip" ;;
-    17) echo "tspu" ;;
+    14|15|16|17) echo "ip" ;;
   esac
 }
 
@@ -412,8 +413,7 @@ group_items() {
     net) echo "6 7 8 9" ;;
     sec) echo "10 11" ;;
     ru) echo "12 13" ;;
-    ip) echo "14 15 16" ;;
-    tspu) echo "17" ;;
+    ip) echo "14 15 16 17" ;;
   esac
 }
 
@@ -423,8 +423,7 @@ group_title() {
     net) echo "Сеть: скорость и исходящие порты (пункты 6-9)" ;;
     sec) echo "Безопасность (пункты 10-11)" ;;
     ru) echo "Доступность из РФ (пункты 12-13)" ;;
-    ip) echo "IP и сервисы (пункты 14-16)" ;;
-    tspu) echo "Интерактивная проверка ТСПУ (пункт 17)" ;;
+    ip) echo "IP и сервисы (пункты 14-17)" ;;
   esac
 }
 
@@ -436,7 +435,6 @@ group_by_name() {
     sec|security|безопасность|Безопасность) echo "sec" ;;
     ru|rf|рф|РФ|россия|Россия) echo "ru" ;;
     ip|IP|services|сервисы|Сервисы) echo "ip" ;;
-    tspu|тспу|ТСПУ) echo "tspu" ;;
   esac
 }
 
@@ -518,6 +516,7 @@ cmd_tspu() {
   local script="$WORKDIR/dpichecker.sh" rc
   local expected="8c1a6ef2bf9da04e41fe855fc9a903e1acffaf3e5adef430931e47c9537b7c4a"
   echo -e "\n########## DPI//Checker (ТСПУ) ##########\n"
+  echo "Источник — Telegram-бот @dpi_checker_robot (https://t.me/dpi_checker_robot)."
   if ! curl -q -fsSL --proto '=https' --max-time 45 -o "$script" https://dpichecker.st/check.sh; then
     echo "[!] Не удалось скачать DPI//Checker. Проверь curl и доступ к dpichecker.st."
     return 1
@@ -1999,6 +1998,7 @@ expand_selection() {
   for part in "${parts[@]}"; do
     part="${part// /}"
     [ -z "$part" ] && continue
+    case "$part" in tspu|тспу|ТСПУ) part=17 ;; esac
     g=$(group_by_name "$part")
     if [ -n "$g" ]; then
       for i in $(group_items "$g"); do add_item "$i"; done
@@ -2047,7 +2047,7 @@ bad_selection_parts() {
     part="${part// /}"
     [ -z "$part" ] && continue
     [ -n "$(group_by_name "$part")" ] && continue
-    case "$part" in 0|all|все) continue ;; esac
+    case "$part" in 0|all|все|tspu|тспу|ТСПУ) continue ;; esac
     [[ "$part" =~ ^[0-9]+(-[0-9]+)?$ ]] && continue
     bad="${bad:+$bad, }$part"
   done
@@ -2216,11 +2216,12 @@ if [ -t 0 ] && [ "$NO_PROMPT" -eq 0 ]; then
     elif ! ( : <>/dev/tty ) 2>/dev/null; then
       SKIP_REASON[17]="нет доступа к /dev/tty"
     else
-      echo "Пункт 17 проверяет блокировку ТСПУ из регионов России. Для карты останься у терминала."
+      echo "Пункт 17 проверяет доступность этого VPS из регионов России и показывает карту в терминале."
+      echo "Источник — Telegram-бот DPI//Checker @dpi_checker_robot (https://t.me/dpi_checker_robot)."
       echo "Скрипт dpichecker.st запускает Xray от root, может установить Certbot, выпустить сертификат"
       echo "и временно изменить правила файрвола для TCP/443. Данные подключения получит DPI//Checker."
       echo "В отчёт попадёт только статус запуска. Сам DPI//Checker задаст вопросы во время проверки."
-      if ask_yn "Включить проверку ТСПУ (DPI//Checker) в этот прогон?" n; then
+      if ask_yn "Запустить пункт 17 — проверку ТСПУ (DPI//Checker)?" n; then
         unset 'SKIP_REASON[17]'
       else
         SKIP_REASON[17]="ты отказался от проверки ТСПУ перед стартом"
